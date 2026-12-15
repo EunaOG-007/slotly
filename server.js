@@ -257,8 +257,10 @@ app.get('/pay/callback', wrap(async (req, res) => {
   const ref = String(req.query.reference || req.query.trxref || '');
   const b = db.prepare('SELECT * FROM bookings WHERE reference = ?').get(ref);
   if (!b) return res.status(404).send('Unknown payment reference.');
+  console.log(`[callback] hit for ${ref}`);
   try {
     const data = await paystack.verify(ref);
+    console.log(`[callback] verify: status=${data.status} amount=${data.amount} expected=${b.deposit_kobo}`);
     if (data.status === 'success' && data.amount === b.deposit_kobo) await confirmBooking(ref);
   } catch (err) {
     console.error('verify failed:', err.message); // the webhook will still confirm it
@@ -269,8 +271,12 @@ app.get('/pay/callback', wrap(async (req, res) => {
 
 // Paystack's server-to-server notification: the reliable way to learn a payment succeeded.
 app.post('/webhooks/paystack', wrap(async (req, res) => {
-  if (!paystack.validSignature(req.rawBody, req.headers['x-paystack-signature'])) return res.sendStatus(401);
+  if (!paystack.validSignature(req.rawBody, req.headers['x-paystack-signature'])) {
+    console.warn('[webhook] rejected: signature did not match PAYSTACK_SECRET_KEY');
+    return res.sendStatus(401);
+  }
   const { event, data } = req.body || {};
+  console.log(`[webhook] ${event} ref=${data?.reference}`);
   if (event === 'charge.success' && data?.reference) {
     const b = db.prepare('SELECT * FROM bookings WHERE reference = ?').get(data.reference);
     if (b && data.status === 'success' && data.amount === b.deposit_kobo) await confirmBooking(b.reference);
