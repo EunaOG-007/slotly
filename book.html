@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Book an appointment</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+  <h1 id="bizName">Book an appointment</h1>
+  <p class="sub" id="sub"></p>
+  <div id="banner"></div>
+
+  <div id="flow" hidden>
+    <div class="card">
+      <h2>1. Choose a service</h2>
+      <div id="services"></div>
+    </div>
+
+    <div class="card" id="whenCard" hidden>
+      <h2>2. Pick a day and time</h2>
+      <input type="date" id="date">
+      <div class="slots" id="slots"></div>
+      <p class="muted" id="noSlots" hidden>No free times that day. Try another date.</p>
+    </div>
+
+    <div class="card" id="whoCard" hidden>
+      <h2>3. Your details</h2>
+      <form id="form">
+        <label for="cname">Your name</label>
+        <input id="cname" required maxlength="80" autocomplete="name">
+        <label for="cphone">Phone (we send your confirmation and reminders here)</label>
+        <input id="cphone" type="tel" required placeholder="0803 123 4567" autocomplete="tel">
+        <label for="cemail">Email (optional)</label>
+        <input id="cemail" type="email" autocomplete="email">
+        <div class="err" id="err"></div>
+        <button type="submit" id="submit"></button>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const slug = location.pathname.split('/')[2];
+const naira = (kobo) => '₦' + (kobo / 100).toLocaleString('en-NG');
+let biz, service, time;
+
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+async function get(url) {
+  const res = await fetch(url); const d = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(d.error || 'Something went wrong.'); return d;
+}
+
+async function init() {
+  const status = new URLSearchParams(location.search).get('status');
+  if (status === 'confirmed') {
+    $('banner').append(el('div', { className: 'banner', textContent: 'You are booked! We have sent your confirmation by WhatsApp/SMS.' }));
+  } else if (status === 'conflict') {
+    $('banner').append(el('div', { className: 'banner bad', textContent: 'Your payment went through but the time was taken just before it arrived. Please contact the business for a refund or a new time.' }));
+  } else if (status === 'pending') {
+    $('banner').append(el('div', { className: 'banner bad', textContent: 'We have not received your payment yet. If you were charged, your confirmation will arrive shortly.' }));
+  }
+
+  try { biz = await get(`/api/public/${slug}`); }
+  catch { $('bizName').textContent = 'Page not found'; return; }
+
+  document.title = `Book at ${biz.name}`;
+  $('bizName').textContent = biz.name;
+  $('sub').textContent = biz.deposit_pct > 0 ? `Pay a ${biz.deposit_pct}% deposit to secure your spot.` : 'Choose a time that suits you.';
+  if (!biz.services.length) { $('sub').textContent = 'This business has not added any services yet.'; return; }
+
+  $('flow').hidden = false;
+  const box = $('services');
+  for (const s of biz.services) {
+    const b = el('button', { type: 'button', className: 'choice' },
+      el('b', { textContent: s.name }), el('br'),
+      el('span', { className: 'muted', textContent: `${s.duration_min} min · ${naira(s.price_kobo)}` }));
+    b.onclick = () => {
+      service = s;
+      box.querySelectorAll('.choice').forEach((c) => c.classList.remove('on')); b.classList.add('on');
+      $('whenCard').hidden = false; time = null; $('whoCard').hidden = true; loadSlots();
+    };
+    box.append(b);
+  }
+  $('date').min = biz.today; $('date').value = biz.today;
+  $('date').onchange = () => { time = null; $('whoCard').hidden = true; loadSlots(); };
+}
+
+async function loadSlots() {
+  const date = $('date').value; if (!date || !service) return;
+  const { slots } = await get(`/api/public/${slug}/slots?service_id=${service.id}&date=${date}`);
+  const box = $('slots'); box.replaceChildren();
+  $('noSlots').hidden = slots.length > 0;
+  for (const t of slots) {
+    const [h, m] = t.split(':').map(Number);
+    const b = el('button', { type: 'button', textContent: `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}` });
+    b.onclick = () => {
+      time = t; box.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on');
+      $('whoCard').hidden = false;
+      $('submit').textContent = service.deposit_kobo > 0 ? `Pay ${naira(service.deposit_kobo)} deposit and book` : 'Book now';
+    };
+    box.append(b);
+  }
+}
+
+$('form').onsubmit = async (e) => {
+  e.preventDefault(); $('err').textContent = ''; $('submit').disabled = true;
+  try {
+    const res = await fetch(`/api/public/${slug}/book`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ service_id: service.id, start_at: `${$('date').value}T${time}`, name: $('cname').value, phone: $('cphone').value, email: $('cemail').value }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Something went wrong.');
+    location.href = d.authorization_url || `/b/${slug}?status=confirmed`;
+  } catch (err) {
+    $('err').textContent = err.message; $('submit').disabled = false; loadSlots();
+  }
+};
+init();
+</script>
+</body>
+</html>

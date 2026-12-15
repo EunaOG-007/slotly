@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slotly dashboard</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <h1 id="bizName">Dashboard</h1>
+    <button class="ghost small" id="logout">Log out</button>
+  </div>
+
+  <div class="card">
+    <h2>Your booking link</h2>
+    <p class="muted" style="margin-top:0">Share this on Instagram, WhatsApp status and your bio.</p>
+    <div class="row">
+      <input id="link" readonly>
+      <button class="fit" id="copy">Copy</button>
+    </div>
+  </div>
+
+  <div class="note" id="mockNote" hidden>
+    Test mode: payments use a fake page until you set <code>PAYSTACK_SECRET_KEY</code>. See the README.
+  </div>
+
+  <div class="card">
+    <h2>Upcoming bookings</h2>
+    <div class="list" id="bookings"></div>
+  </div>
+
+  <div class="card">
+    <h2>Services</h2>
+    <div class="list" id="services"></div>
+    <form id="svcForm">
+      <div class="row">
+        <div><label for="sname">Service</label><input id="sname" required maxlength="80" placeholder="Knotless braids"></div>
+        <div><label for="sdur">Minutes</label><input id="sdur" type="number" min="15" max="480" step="5" required value="60"></div>
+        <div><label for="sprice">Price (₦)</label><input id="sprice" type="number" min="0" step="100" required placeholder="15000"></div>
+      </div>
+      <div class="err" id="svcErr"></div>
+      <button type="submit">Add service</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Settings</h2>
+    <form id="setForm">
+      <label for="phone">Business phone (shown to clients)</label>
+      <input id="phone" placeholder="0803 123 4567">
+      <div class="row">
+        <div><label for="open">Opens</label><select id="open"></select></div>
+        <div><label for="close">Closes</label><select id="close"></select></div>
+      </div>
+      <label>Days open</label>
+      <div class="days" id="days"></div>
+      <div class="row">
+        <div><label for="dep">Deposit (% of price)</label><input id="dep" type="number" min="0" max="100" step="5"></div>
+        <div>
+          <label for="chan">Send reminders by</label>
+          <select id="chan">
+            <option value="both">WhatsApp and SMS</option>
+            <option value="whatsapp">WhatsApp only</option>
+            <option value="sms">SMS only</option>
+          </select>
+        </div>
+      </div>
+      <div class="muted" style="font-size:13px;margin-top:6px">Set deposit to 0 to let clients book without paying.</div>
+      <div class="err" id="setErr"></div>
+      <button type="submit">Save settings</button>
+    </form>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const naira = (kobo) => '₦' + (kobo / 100).toLocaleString('en-NG');
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const k of kids) e.append(k);
+  return e;
+}
+async function api(url, method = 'GET', body) {
+  const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { location.href = '/'; throw new Error('Not logged in'); }
+  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+const hourLabel = (h) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h >= 12 && h < 24 ? 'PM' : 'AM'}`;
+
+async function load() {
+  const { business: b, services, bookingUrl, mock } = await api('/api/me');
+  $('bizName').textContent = b.name;
+  $('link').value = bookingUrl;
+  $('mockNote').hidden = !mock;
+
+  // services
+  const sl = $('services'); sl.replaceChildren();
+  if (!services.length) sl.append(el('p', { className: 'muted', textContent: 'Add your first service so clients can book.' }));
+  for (const s of services) {
+    const del = el('button', { className: 'ghost small', textContent: 'Remove' });
+    del.onclick = async () => { await api(`/api/services/${s.id}`, 'DELETE'); load(); };
+    sl.append(el('div', {}, el('span', { textContent: `${s.name} · ${s.duration_min} min · ${naira(s.price_kobo)}` }), del));
+  }
+
+  // settings
+  $('phone').value = b.phone ? '0' + b.phone.slice(3) : '';
+  for (const id of ['open', 'close']) {
+    const sel = $(id); sel.replaceChildren();
+    for (let h = id === 'open' ? 5 : 8; h <= (id === 'open' ? 14 : 24); h++) sel.append(el('option', { value: h, textContent: hourLabel(h) }));
+    sel.value = id === 'open' ? b.open_hour : b.close_hour;
+  }
+  const open = b.days_open.split(',').filter(Boolean).map(Number);
+  $('days').replaceChildren(...DAYS.map((d, i) => {
+    const cb = el('input', { type: 'checkbox', value: i, checked: open.includes(i) });
+    return el('label', {}, cb, d);
+  }));
+  $('dep').value = b.deposit_pct;
+  $('chan').value = b.channels;
+
+  // bookings
+  const { bookings } = await api('/api/bookings');
+  const bl = $('bookings'); bl.replaceChildren();
+  if (!bookings.length) bl.append(el('p', { className: 'muted', textContent: 'No upcoming bookings yet. Share your link to get started.' }));
+  for (const k of bookings) {
+    const info = el('div', {}, el('b', { textContent: k.client_name }), ` · ${k.service_name}`, el('br'),
+      el('span', { className: 'muted', textContent: `${k.label} · 0${k.client_phone.slice(3)} · deposit ${naira(k.deposit_kobo)}` }));
+    const right = el('div', { className: 'row fit' }, el('span', { className: 'pill ' + k.status, textContent: k.status === 'conflict' ? 'needs refund' : k.status }));
+    if (k.status === 'confirmed') {
+      const c = el('button', { className: 'ghost small', textContent: 'Cancel' });
+      c.onclick = async () => { if (confirm(`Cancel ${k.client_name}'s booking? They will be notified.`)) { await api(`/api/bookings/${k.id}/cancel`, 'POST'); load(); } };
+      right.append(c);
+    }
+    bl.append(el('div', {}, info, right));
+  }
+}
+
+$('copy').onclick = async () => { await navigator.clipboard?.writeText($('link').value); $('copy').textContent = 'Copied'; setTimeout(() => ($('copy').textContent = 'Copy'), 1500); };
+$('logout').onclick = async () => { await api('/api/logout', 'POST'); location.href = '/'; };
+
+$('svcForm').onsubmit = async (e) => {
+  e.preventDefault(); $('svcErr').textContent = '';
+  try {
+    await api('/api/services', 'POST', { name: $('sname').value, duration_min: $('sdur').value, price_naira: $('sprice').value });
+    $('sname').value = ''; $('sprice').value = ''; load();
+  } catch (err) { $('svcErr').textContent = err.message; }
+};
+$('setForm').onsubmit = async (e) => {
+  e.preventDefault(); $('setErr').textContent = '';
+  try {
+    await api('/api/settings', 'PUT', {
+      phone: $('phone').value, open_hour: Number($('open').value), close_hour: Number($('close').value),
+      days_open: [...document.querySelectorAll('#days input:checked')].map((c) => Number(c.value)),
+      deposit_pct: Number($('dep').value), channels: $('chan').value,
+    });
+    $('setErr').textContent = ''; load();
+    const btn = e.submitter; btn.textContent = 'Saved'; setTimeout(() => (btn.textContent = 'Save settings'), 1500);
+  } catch (err) { $('setErr').textContent = err.message; }
+};
+load();
+</script>
+</body>
+</html>
